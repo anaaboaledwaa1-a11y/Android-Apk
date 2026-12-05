@@ -1,0 +1,77 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout our source
+        uses: actions/checkout@v4
+
+      - name: Unpack project zip (any of the uploaded names)
+        run: |
+          F=$(ls project.zip.zip project.zip.txt project.zip 2>/dev/null | head -1); echo "using $F"; mkdir proj && unzip -q "$F" -d proj
+          test -f proj/App.js && test -d proj/src
+          find proj -type f | sort
+
+      - name: Setup Node (LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 17 (needed by Android Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # ننشئ مشروع Expo بأحدث إصدار متاح، وبعدين ننسخ ملفاتنا جواه
+      - name: Scaffold latest Expo app
+        run: |
+          npx --yes create-expo-app@latest app --template blank
+          cd app
+          npx expo install expo-sqlite expo-linear-gradient expo-font expo-status-bar react-native-safe-area-context react-native-svg
+          npm install lucide-react-native @expo-google-fonts/ibm-plex-sans-arabic @expo-google-fonts/inter
+
+      - name: Copy Madyoon source into the app
+        run: |
+          rm -rf app/src && cp -r proj/src app/
+          cp proj/App.js app/App.js
+
+      - name: Generate native Android project
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build release APK
+        working-directory: app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK is real React Native (not a web wrapper)
+        run: |
+          APK=app/android/app/build/outputs/apk/release/app-release.apk
+          ls -l "$APK"
+          unzip -l "$APK" | tee apk-contents.txt
+          grep -q 'lib/' apk-contents.txt
+          grep -q 'assets/index.android.bundle' apk-contents.txt
+          if grep -q 'assets/index.html' apk-contents.txt; then echo "BAD: index.html found"; exit 1; fi
+
+      - name: Upload APK contents list
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-contents
+          path: apk-contents.txt
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: madyoon-apk
+          path: app/android/app/build/outputs/apk/release/app-release.apk
+
