@@ -16,7 +16,7 @@ jobs:
 
       - name: Unpack uploaded project zip
         run: |
-          F=$(ls project.zip.txt project.zip project.zip.zip 2>/dev/null | head -1)
+          F=$(ls project.v2.zip project.zip.txt project.zip project.zip.zip 2>/dev/null | head -1)
           test -n "$F" || { echo "no project zip found"; exit 1; }
           echo "using $F"
           unzip -o -q "$F"
@@ -98,4 +98,5 @@ jobs:
         with:
           name: madyoon-apk
           path: app/android/app/build/outputs/apk/release/app-release.apk
+
 
