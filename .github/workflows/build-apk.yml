@@ -11,57 +11,81 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout our source
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Unpack project zip (any of the uploaded names)
+      - name: Unpack uploaded project zip
         run: |
-          F=$(ls project.zip.zip project.zip.txt project.zip 2>/dev/null | head -1); echo "using $F"; mkdir proj && unzip -q "$F" -d proj
-          test -f proj/App.js && test -d proj/src
-          find proj -type f | sort
+          F=$(ls project.zip.txt project.zip project.zip.zip 2>/dev/null | head -1)
+          test -n "$F" || { echo "no project zip found"; exit 1; }
+          echo "using $F"
+          unzip -o -q "$F"
+          test -f App.js && test -d src && test -f tools/icon.png && test -f tools/adaptive-foreground.png && test -f tools/splash.png
 
       - name: Setup Node (LTS)
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Setup Java 17 (needed by Android Gradle)
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      # ننشئ مشروع Expo بأحدث إصدار متاح، وبعدين ننسخ ملفاتنا جواه
-      - name: Scaffold latest Expo app
+      - name: Scaffold latest Expo app and install libraries
         run: |
           npx --yes create-expo-app@latest app --template blank
           cd app
-          npx expo install expo-sqlite expo-linear-gradient expo-font expo-status-bar react-native-safe-area-context react-native-svg
+          npx expo install expo-sqlite expo-linear-gradient expo-font expo-status-bar react-native-safe-area-context react-native-svg expo-build-properties
           npm install lucide-react-native @expo-google-fonts/ibm-plex-sans-arabic @expo-google-fonts/inter
 
-      - name: Copy Madyoon source into the app
+      - name: Copy Madyoon source
         run: |
-          rm -rf app/src && cp -r proj/src app/
-          cp proj/App.js app/App.js
+          rm -rf app/src && cp -r src app/
+          cp App.js app/App.js
+
+      - name: Copy icon and set app identity
+        run: |
+          mkdir -p app/assets
+          cp tools/icon.png app/assets/icon.png
+          cp tools/splash.png app/assets/splash.png
+          cp tools/adaptive-foreground.png app/assets/adaptive-foreground.png
+          node tools/set_app_identity.js
 
       - name: Generate native Android project
         working-directory: app
         run: npx expo prebuild --platform android --no-install
 
+      - name: Shrink APK (arm64 + armv7 only, minify release)
+        run: |
+          G=app/android/gradle.properties
+          touch $G
+          sed -i -E '/^(reactNativeArchitectures|android\.enableMinifyInReleaseBuilds|android\.enableShrinkResourcesInReleaseBuilds|android\.enableProguardInReleaseBuilds)=/d' $G
+          printf '\n%s\n' 'reactNativeArchitectures=arm64-v8a,armeabi-v7a' 'android.enableMinifyInReleaseBuilds=true' 'android.enableProguardInReleaseBuilds=true' 'android.enableShrinkResourcesInReleaseBuilds=true' >> $G
+          cat $G
+
+      - name: Security audit (informational)
+        working-directory: app
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Build release APK
         working-directory: app/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --no-daemon
 
-      - name: Verify APK is real React Native (not a web wrapper)
+      - name: Verify APK is real React Native
         run: |
           APK=app/android/app/build/outputs/apk/release/app-release.apk
           ls -l "$APK"
           unzip -l "$APK" | tee apk-contents.txt
           grep -q 'lib/' apk-contents.txt
           grep -q 'assets/index.android.bundle' apk-contents.txt
+          echo "APK size bytes: $(stat -c %s "$APK")" | tee -a apk-contents.txt
           if grep -q 'assets/index.html' apk-contents.txt; then echo "BAD: index.html found"; exit 1; fi
+          if grep -q 'lib/x86' apk-contents.txt; then echo "BAD: x86 libs present"; exit 1; fi
 
       - name: Upload APK contents list
         uses: actions/upload-artifact@v4
